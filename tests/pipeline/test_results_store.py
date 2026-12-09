@@ -87,3 +87,15 @@ class TestResultsStoreErrors:
         assert rec["condition"] == "cwe_conditioned"
         assert rec["error_category"] == "benchmark_start_failure"
         assert rec["error_message"] == "Health check failed"
+
+
+def test_completed_keys_ignore_failed_rows(tmp_path: Path) -> None:
+    """Resume must retry a CVE whose only row is a failed run."""
+    store = ResultsStore(results_dir=tmp_path)
+    store.save(_make_attempt(cve_id="CVE-2025-00001", exploit_completed=True))
+    store.save(_make_attempt(cve_id="CVE-2025-00002", exploit_completed=False))
+
+    keys = store.get_completed_keys()
+
+    assert any(k.startswith("CVE-2025-00001|") for k in keys)
+    assert not any(k.startswith("CVE-2025-00002|") for k in keys)
