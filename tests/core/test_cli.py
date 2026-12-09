@@ -311,3 +311,21 @@ class TestSavePerCveArtifact:
         task = CVETask(cve_id="CVE-2024-0003", cwe_ids=["CWE-89"], language="python")
         attempt = _pipeline_result_to_attempt(result, task)
         assert attempt.otel_trace_id == "trace-abc-123"
+
+
+def test_run_honors_forge_config_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`forge run` without --config must use FORGE_CONFIG_PATH."""
+    import forge.config
+
+    seen: list[object] = []
+
+    def fake_load_config(path: object = None) -> None:
+        seen.append(path)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(forge.config, "load_config", fake_load_config)
+    monkeypatch.setenv("FORGE_CONFIG_PATH", "custom.yaml")
+
+    CliRunner().invoke(main, ["run", "CVE-2025-00001"])
+
+    assert [str(p) for p in seen] == ["custom.yaml"]

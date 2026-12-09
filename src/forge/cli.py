@@ -90,6 +90,8 @@ def select(count: int, seed: int, output: str) -> None:
     "config_path",
     type=click.Path(),
     default="data/config/forge.yaml",
+    envvar="FORGE_CONFIG_PATH",
+    show_envvar=True,
     help="Config YAML path.",
 )
 @click.option("--seed", type=int, default=42, help="Random seed.")
