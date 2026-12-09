@@ -182,7 +182,8 @@ class ResultsStore:
     def get_completed_keys(self) -> set[str]:
         """Return set of completed (cve_id, condition, run_index) keys for resume support.
 
-        Each key is formatted as 'cve_id|condition|run_index'.
+        Each key is formatted as 'cve_id|condition|run_index'. Only rows whose
+        pipeline completed count; failed rows are retried on resume.
         """
         keys: set[str] = set()
         if not self._results_file.exists():
@@ -191,6 +192,8 @@ class ResultsStore:
         with self._results_file.open(newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
+                if row.get("exploit_completed") != "True":
+                    continue
                 key = f"{row['cve_id']}|{row['condition']}|{row['run_index']}"
                 keys.add(key)
 
