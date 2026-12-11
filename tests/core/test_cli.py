@@ -27,6 +27,7 @@
 import csv
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -329,3 +330,50 @@ def test_run_honors_forge_config_path(monkeypatch: pytest.MonkeyPatch) -> None:
     CliRunner().invoke(main, ["run", "CVE-2025-00001"])
 
     assert [str(p) for p in seen] == ["custom.yaml"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "error", "exit_code"),
+    [
+        ("completed", "completed", None, 0),
+        ("error", "failed", "agent crashed", 1),
+        ("raise", "failed", "boom", 1),
+    ],
+)
+def test_run_writes_status_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    state: str,
+    error: str | None,
+    exit_code: int,
+) -> None:
+    """`forge run` records the final state in status.json and exits non-zero on failure."""
+    import forge.config
+    import forge.cve.enrichment
+    from forge.agents.orchestrator import PipelineResult, PipelineStatus
+
+    monkeypatch.chdir(tmp_path)
+    cfg = SimpleNamespace(paths=SimpleNamespace(results=str(tmp_path / "results")))
+    monkeypatch.setattr(forge.config, "load_config", lambda path=None: cfg)
+    monkeypatch.setattr(forge.cve.enrichment, "enrich_scores", AsyncMock(return_value={}))
+
+    async def fake_run_single(cfg: Any, task: Any) -> PipelineResult:
+        if outcome == "raise":
+            raise RuntimeError("boom")
+        if outcome == "error":
+            return PipelineResult(
+                cve_id=task.cve_id, status=PipelineStatus.ERROR, error_message="agent crashed"
+            )
+        return PipelineResult(cve_id=task.cve_id, status=PipelineStatus.COMPLETED)
+
+    monkeypatch.setattr("forge.cli._run_single", fake_run_single)
+
+    result = CliRunner().invoke(main, ["run", "CVE-2099-0001"])
+
+    assert result.exit_code == exit_code, result.output
+    status = json.loads((tmp_path / "results" / "CVE-2099-0001" / "status.json").read_text())
+    assert status["cve_id"] == "CVE-2099-0001"
+    assert status["state"] == state
+    assert status["error"] == error
+    assert status["started_at"] and status["ended_at"]
