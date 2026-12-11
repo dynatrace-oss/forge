@@ -28,6 +28,7 @@ import asyncio
 import csv
 import json
 import logging
+import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -122,10 +123,12 @@ def run(
 
     click.echo(f"Running FORGE on {len(cve_sources)} CVE(s)")
     try:
-        asyncio.run(_run_batch(cfg, cve_sources))
+        any_failed = asyncio.run(_run_batch(cfg, cve_sources))
     except KeyboardInterrupt:
         click.echo("\nInterrupted — partial results saved.")
         raise SystemExit(130) from None
+    if any_failed:
+        raise SystemExit(1)
 
 
 @main.command()
@@ -356,8 +359,11 @@ def _cve_source_to_task(entry: dict[str, Any]) -> "CVETask":  # type: ignore[nam
 async def _run_batch(
     cfg: "ForgeConfig",  # type: ignore[name-defined]  # noqa: F821
     cve_sources: list[dict[str, Any]],
-) -> None:
-    """Run the pipeline on a batch of CVEs with per-CVE error isolation."""
+) -> bool:
+    """Run the pipeline on a batch of CVEs with per-CVE error isolation.
+
+    Returns True if any CVE that was run ended in ``PipelineStatus.ERROR``.
+    """
     from forge.agents.orchestrator import PipelineResult, PipelineStatus
     from forge.cve.enrichment import EnrichmentCache, enrich_scores
     from forge.pipeline.results_store import ResultsStore
@@ -400,6 +406,8 @@ async def _run_batch(
         if cvss is not None:
             task.cvss_score = cvss
 
+        started_at = datetime.now(UTC).isoformat()
+        _write_status(results_dir, cve_id, "running", started_at)
         start = time.monotonic()
 
         try:
@@ -407,6 +415,7 @@ async def _run_batch(
         except Exception as exc:
             elapsed = time.monotonic() - start
             click.echo(f"[{idx}/{total}] {cve_id} ... ERROR: {exc} [{elapsed:.0f}s]")
+            _write_status(results_dir, cve_id, "failed", started_at, str(exc))
             results.append(
                 PipelineResult(
                     cve_id=cve_id,
@@ -446,7 +455,41 @@ async def _run_batch(
         # Per-CVE artifact dump for debugging
         _save_per_cve_artifact(result, results_dir)
 
+        if result.status == PipelineStatus.ERROR:
+            _write_status(
+                results_dir, cve_id, "failed", started_at, result.error_message or "error"
+            )
+        else:
+            _write_status(results_dir, cve_id, "completed", started_at)
+
     _print_batch_summary(results)
+    return any(r.status == PipelineStatus.ERROR for r in results)
+
+
+def _write_status(
+    results_dir: Path, cve_id: str, state: str, started_at: str, error: str | None = None
+) -> None:
+    """Atomically write ``results_dir/<cve_id>/status.json``.
+
+    ``state`` is ``running``, ``completed`` or ``failed``. A killed process
+    leaves ``running`` behind; callers detect that themselves.
+    """
+    cve_dir = results_dir / cve_id
+    cve_dir.mkdir(parents=True, exist_ok=True)
+    tmp = cve_dir / "status.json.tmp"
+    tmp.write_text(
+        json.dumps(
+            {
+                "cve_id": cve_id,
+                "state": state,
+                "started_at": started_at,
+                "ended_at": None if state == "running" else datetime.now(UTC).isoformat(),
+                "error": error,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.replace(tmp, cve_dir / "status.json")
 
 
 async def _run_single(
